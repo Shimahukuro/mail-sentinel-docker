@@ -8,6 +8,24 @@
 
 今後の変更はここに記録します。
 
+## [0.1.9] - 2026-12-01
+
+### 追加
+
+- 信頼済みの受信境界が付与した `Authentication-Results` を使い、SPF・DMARCの結果をアカウント単位で迷惑メール判定に反映する任意設定を追加（#31）。両方が明示的に `fail` の場合はJunk移動の対象とし、片方だけが `fail` の場合は設定した点数を加える。認証結果の採用理由と最終判定をログに記録
+- Fromヘッダー・件名・本文に含まれるUnicodeの方向上書き文字や一部の不可視文字を検出するSpamAssassinルールを追加（#27）
+- 本番で使っていた、特定の送信元ドメインに6点を加算する暫定SpamAssassinルールを取り込み（#31）
+
+### 依存関係の更新
+
+- ローカル統合テスト用Roundcubeを `1.7.5-apache` から `1.7.7-apache` へ更新（#30）
+
+### バージョンアップ時の注意
+
+- workerとSpamAssassinのイメージを再ビルドし、コンテナを再作成してください。
+- SPF・DMARC結果の利用は既定で無効です。有効化する場合は、対象フォルダーへのすべての配送・書き込み経路とIMAPのTLS証明書検証を確認し、[ユーザーガイド](docs/user-guide.md#46-受信時のspfdmarc結果を使う)に沿って対象アカウントを設定してください。
+- 既存のローカル統合テスト環境では、[Roundcubeの更新手順](docs/greenmail-test.md#roundcubeとphpの更新確認)に沿ってイメージを取得し、コンテナを再作成してください。
+
 ## [0.1.8] - 2026-11-02
 
 ### 更新
@@ -186,8 +204,9 @@ Mail Sentinel Dockerの最初のPoCリリースです。既存のメール配送
 
 詳細な導入方法は[README](README.md)と[ユーザーガイド](docs/user-guide.md)を参照してください。
 
-[Unreleased]: https://github.com/Shimahukuro/mail-sentinel-docker/compare/v0.1.8...HEAD
-[0.1.8]: https://github.com/Shimahukuro/mail-sentinel-docker/compare/v0.1.7...v0.1.8
+[Unreleased]: https://github.com/Shimahukuro/mail-sentinel-docker/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/Shimahukuro/mail-sentinel-docker/compare/6b37ed757291bd86b7798a2a490f617cb645f9f9...v0.1.9
+[0.1.8]: https://github.com/Shimahukuro/mail-sentinel-docker/compare/v0.1.7...6b37ed757291bd86b7798a2a490f617cb645f9f9
 [0.1.7]: https://github.com/Shimahukuro/mail-sentinel-docker/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Shimahukuro/mail-sentinel-docker/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Shimahukuro/mail-sentinel-docker/compare/v0.1.4...v0.1.5
