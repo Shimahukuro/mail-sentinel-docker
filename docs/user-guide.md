@@ -486,43 +486,7 @@ docker compose -f docker-compose.yml -f config/docker-compose.accounts.yml ps
 
 ## 11. SpamAssassinルールの更新
 
-ルール更新は自動では実行しない。管理者が次を実行する。
-
-共通:
-
-```console
-docker compose -f docker-compose.yml -f config/docker-compose.accounts.yml run --rm spamassassin update-rules
-```
-
-更新処理は次を行う。
-
-1. 公式更新チャンネルからルールを取得する。
-2. GPG署名を検証する。
-3. 更新ルールを`spamassassin-rules`ボリュームへ保存する。
-4. `spamassassin --lint`でルールを検証する。
-
-成功例:
-
-```text
-SpamAssassin rules updated.
-SpamAssassin rule validation passed.
-```
-
-更新済みの場合:
-
-```text
-SpamAssassin rules are already current.
-SpamAssassin rule validation passed.
-```
-
-成功後にSpamAssassinを再起動する。
-
-```console
-docker compose -f docker-compose.yml -f config/docker-compose.accounts.yml restart spamassassin
-docker compose -f docker-compose.yml -f config/docker-compose.accounts.yml ps
-```
-
-更新または検証に失敗した場合は再起動せず、ネットワーク、DNS、時刻、ボリュームの書き込み権限を確認する。署名検証を無効化して回避しない。
+[標準ルール更新手順](spamassassin-rule-updates.md)に沿ってホストラッパーを実行する。公式チャネルの GPG 署名と候補の構文を検証し、採点への反映とヘルス確認を終えた時刻を `admin status` に表示する。更新不要時には稼働中の `spamd` と表示時刻を維持する。
 
 ## 12. 停止と再起動
 

@@ -142,13 +142,11 @@ docker compose -f docker-compose.yml -f config/docker-compose.accounts.yml resta
 
 # 停止（永続ボリュームは残す）
 docker compose -f docker-compose.yml -f config/docker-compose.accounts.yml down
-
-# SpamAssassinルールの更新
-docker compose -f docker-compose.yml -f config/docker-compose.accounts.yml run --rm spamassassin update-rules
-docker compose -f docker-compose.yml -f config/docker-compose.accounts.yml restart spamassassin
 ```
 
 `down -v`は処理状態、Bayes学習データ、SpamAssassinルールを含む永続ボリュームを削除するため、通常運用では実行しないでください。
+
+SpamAssassin の更新はホストから行います。[標準ルールの更新と切戻し](docs/spamassassin-rule-updates.md)
 
 ## 構成
 
