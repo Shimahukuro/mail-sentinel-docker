@@ -8,3 +8,6 @@ config/*
 tests/greenmail/messages/real-*.eml
 backups/*
 !backups/.gitkeep
+
+# Private research documents and test evidence
+/local-research/
