@@ -126,17 +126,11 @@ adminの確認では出力の`live.imap`と`live.spamassassin`が`pass`である
 
 ## ルール更新
 
-```sh
-docker compose run --rm spamassassin update-rules
-docker compose restart spamassassin
-docker compose --profile tools run --rm admin --account primary status
-```
-
-`spamassassin --lint`が失敗した場合は再起動しない。成功日時は永続ルール領域へ記録され、`status`で確認できる。
+Linux で定期更新を構成している場合は、手動実行にも `mail-sentinel-update-rules.service` を使用する。初回移行、systemd を使わない場合の実行方法、切戻しは[標準ルール更新手順](spamassassin-rule-updates.md)を参照する。
 
 ## バックアップ
 
-バックアップ中のSQLite WALとBayes更新を止めるため、workerとspamassassinを停止する。
+定期更新を構成している場合は、バックアップ・復元の停止から再開までを更新サービスと同じ `/run/lock/mail-sentinel-backup.lock` の下で実行する。既存のロック付きバックアップサービスを使う場合はそのサービスから実行する。バックアップ中のSQLite WALとBayes更新を止めるため、workerとspamassassinを停止する。
 
 ```sh
 docker compose stop worker spamassassin
@@ -152,7 +146,7 @@ docker compose start spamassassin worker
 
 ## 復元
 
-復元は対象ボリュームを置換する。新しい環境または停止済みで復元してよい環境だけで実行する。
+バックアップと同じ排他制御を使用する。復元は対象ボリュームを置換する。新しい環境または停止済みで復元してよい環境だけで実行する。
 
 ```sh
 docker compose stop worker spamassassin

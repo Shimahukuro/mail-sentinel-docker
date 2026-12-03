@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Apply the official SpamAssassin rules under the host backup/update flock."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+RULES = "/var/lib/spamassassin"
+SCRIPT = "/usr/local/bin/update-rules"
+LABEL = "org.mail-sentinel.rules-helper-for"
+UPDATE_TIMEOUT = 900
+STOP_TIMEOUT = 30
+HEALTH_TIMEOUT = 120
+STOPPED = {"created", "exited", "dead", "removing"}
+
+
+class UpdateError(Exception):
+    pass
+
+
+def docker(*args, timeout=15, check=True):
+    result = subprocess.run(
+        ["docker", *args], stdout=subprocess.PIPE, text=True, timeout=timeout, check=check
+    )
+    return result.stdout.strip()
+
+
+def target_container(directory, files):
+    if not files:
+        files = ["docker-compose.yml"]
+        override = "config/docker-compose.accounts.yml"
+        if (directory / override).is_file():
+            files.append(override)
+    command = ["compose", "--project-directory", str(directory)]
+    for file in files:
+        command.extend(("-f", str(directory / file)))
+    ids = docker(*command, "ps", "--all", "--quiet", "spamassassin").splitlines()
+    if len(ids) > 1:
+        raise UpdateError("expected only one SpamAssassin container")
+    return ids[0] if ids else None
+
+
+class Service:
+    def __init__(self, container_id):
+        self.container = container_id
+        info = self.inspect()
+        self.container = info["Id"]
+        self.image = info["Image"]
+        self.helper = f"mail-sentinel-rules-{self.container[:24]}"
+        self.config = info["Config"]
+        host = info["HostConfig"]
+        self.network = host["NetworkMode"]
+        self.dns = [
+            arg
+            for key, option in (("Dns", "--dns"), ("DnsOptions", "--dns-option"), ("DnsSearch", "--dns-search"))
+            for value in (host.get(key) or [])
+            for arg in (option, value)
+        ]
+        self.policy = host["RestartPolicy"]["Name"]
+        mounts = [mount for mount in info["Mounts"] if mount["Destination"] == RULES]
+        if len(mounts) != 1 or not mounts[0]["RW"]:
+            raise UpdateError(f"expected one writable rules mount at {RULES}")
+        mount = mounts[0]
+        if mount["Type"] == "volume":
+            self.mount = f"type=volume,src={mount['Name']},dst={RULES},volume-nocopy"
+        elif mount["Type"] == "bind" and "," not in mount["Source"]:
+            self.mount = f"type=bind,src={mount['Source']},dst={RULES}"
+        else:
+            raise UpdateError("unsupported rules mount")
+
+    def inspect(self):
+        return json.loads(docker("inspect", "--type", "container", self.container))[0]
+
+    def clean_helper(self):
+        # The caller holds the same flock as the backup service. A prior host
+        # process can die while its temporary Docker container is still running.
+        names = docker("ps", "--all", "--filter", f"name=^/{self.helper}$", "--format", "{{.Names}}")
+        if names:
+            info = json.loads(docker("inspect", "--type", "container", self.helper))[0]
+            if (info["Config"]["Labels"] or {}).get(LABEL) != self.container:
+                raise UpdateError("temporary updater name belongs to another container")
+            docker("rm", "--force", info["Id"])
+
+    def rules(self, command, *args):
+        network = self.network if command == "prepare" else "none"
+        dns = self.dns if command == "prepare" else []
+        try:
+            return docker(
+                "run", "--name", self.helper, "--label", f"{LABEL}={self.container}",
+                "--pull", "never", "--network", network, *dns,
+                "--user", self.config["User"], "--read-only", "--cap-drop", "ALL",
+                "--security-opt", "no-new-privileges", "--tmpfs", "/tmp:size=32m,mode=1777",
+                "--tmpfs", "/run:size=1m,mode=0755", "--mount", self.mount,
+                "--entrypoint", "/usr/bin/tini", self.image, "--", SCRIPT, command, *args,
+                timeout=UPDATE_TIMEOUT if command == "prepare" else 30,
+            ).split()
+        finally:
+            self.clean_helper()
+
+    def receipt(self):
+        value = docker("exec", self.container, SCRIPT, "receipt", check=False).split()
+        if len(value) == 5 and value[0] == "running":
+            return tuple(value[1:])
+        return None
+
+    def boot(self):
+        state = self.inspect()["State"]
+        if state["Status"] != "running":
+            return state, None
+        receipt = self.receipt()
+        verify = self.inspect()["State"]
+        if verify["Status"] != "running" or verify["StartedAt"] != state["StartedAt"]:
+            return verify, None
+        return verify, receipt
+
+    def activate(self, digest, baseline=None, site=None):
+        """Wait for the expected digest in a healthy instance of spamd."""
+        deadline = time.monotonic() + HEALTH_TIMEOUT
+        requested = None
+        force_at = None
+        while time.monotonic() < deadline:
+            state, receipt = self.boot()
+            status = state["Status"]
+            health = state.get("Health", {}).get("Status")
+            if status in STOPPED:
+                return False
+            if status == "paused":
+                raise UpdateError("service paused with an unfinished rules transaction")
+            if receipt:
+                _, loaded, loaded_site, generation = receipt
+                if loaded == digest and generation != baseline:
+                    if force_at is not None:
+                        deadline = min(deadline, time.monotonic() + HEALTH_TIMEOUT)
+                        force_at = None
+                    if site is not None and loaded_site != site:
+                        raise UpdateError("spamd started with different site settings")
+                    if health == "healthy":
+                        return True
+                    if health == "unhealthy":
+                        raise UpdateError("spamd failed its health check")
+                if loaded != digest and (baseline is None or generation == baseline):
+                    if self.policy != "unless-stopped":
+                        raise UpdateError("the service requires Docker restart policy unless-stopped")
+                    if requested != generation:
+                        docker("exec", self.container, SCRIPT, "restart-running", generation, "TERM", check=False)
+                        force_at = time.monotonic() + STOP_TIMEOUT
+                        if requested is None:
+                            deadline = force_at + HEALTH_TIMEOUT
+                        requested = generation
+                    elif force_at is not None and time.monotonic() >= force_at:
+                        docker("exec", self.container, SCRIPT, "restart-running", generation, "KILL", check=False)
+                        force_at = None
+            time.sleep(2)
+        raise UpdateError("spamd did not load the expected rules and become healthy in time")
+
+    def rollback(self):
+        action, digest = self.rules("rollback")
+        if action != "rollback":
+            raise UpdateError("invalid rollback result")
+        if not self.activate(digest):
+            print("SpamAssassin stopped; restored rules on disk")
+        self.rules("finish-rollback", digest)
+
+    def apply(self, digest, baseline, site):
+        try:
+            if not self.activate(digest, baseline, site):
+                raise UpdateError("SpamAssassin stopped before applying rules")
+        except (UpdateError, subprocess.SubprocessError) as error:
+            self.rollback()
+            raise UpdateError(f"{error}; restored previous rules") from error
+        # Leave a published transaction for reconciliation if marker I/O fails.
+        self.rules("commit", digest)
+
+    def update(self, command):
+        self.clean_helper()
+        phase, digest, *rest = self.rules("status")
+        if phase == "prepared" and not rest:
+            self.rules("discard")
+            phase = "idle"
+            print("Discarded an unpublished rules transaction")
+        if phase == "rollback" and not rest:
+            self.rollback()
+            return
+        if phase == "published" and len(rest) == 2:
+            if command == "rollback":
+                self.rollback()
+            else:
+                self.apply(digest, *rest)
+            return
+        if phase != "idle" or rest:
+            raise UpdateError("invalid rules transaction state")
+        if command == "rollback":
+            self.rules("select-previous")
+            self.rollback()
+            return
+        if command == "recover":
+            print("No pending rules transaction")
+            return
+
+        state, receipt = self.boot()
+        if state["Status"] != "running":
+            print(f"SpamAssassin is {state['Status']}; skipped rule update")
+            return
+        if not receipt or state.get("Health", {}).get("Status") != "healthy":
+            raise UpdateError("the running SpamAssassin instance has no healthy rules receipt")
+        version, loaded, site, baseline = receipt
+        if self.policy != "unless-stopped":
+            raise UpdateError("the service requires Docker restart policy unless-stopped")
+        if self.rules("identity") != ["image", version, site]:
+            raise UpdateError("updater version or site settings differ from the running service")
+        if loaded != digest:
+            raise UpdateError("running rules differ from disk without a pending transaction")
+        result = self.rules("prepare", digest, site, baseline)
+        if result == ["unchanged"]:
+            print("SpamAssassin official rules already current")
+        elif len(result) == 4 and result[0] == "published" and result[2:] == [baseline, site]:
+            self.apply(result[1], baseline, site)
+        else:
+            raise UpdateError("invalid update result")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("update", "recover", "rollback"), default="update", nargs="?")
+    parser.add_argument("--project-directory", type=Path, default=Path.cwd())
+    parser.add_argument("-f", "--file", action="append")
+    args = parser.parse_args()
+    try:
+        container = target_container(args.project_directory.resolve(), args.file)
+        if container is None:
+            if args.command != "update":
+                raise UpdateError("no SpamAssassin container to recover")
+            print("SpamAssassin container absent; skipped rule update")
+        else:
+            Service(container).update(args.command)
+    except (UpdateError, subprocess.SubprocessError, OSError, ValueError) as error:
+        print(f"SpamAssassin rule update: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -86,14 +86,7 @@ Bayesデータは名前付きボリュームに残る。データも削除した
 
 ## SpamAssassinルールの更新
 
-ルール更新は自動実行せず、管理者が次のコマンドで明示的に実行する。
-
-```sh
-docker compose -f docker-compose.yml -f config/docker-compose.accounts.yml run --rm spamassassin update-rules
-docker compose -f docker-compose.yml -f config/docker-compose.accounts.yml restart spamassassin
-```
-
-更新コマンドは`sa-update`実行後に`spamassassin --lint`を行う。更新または検証に失敗した場合は異常終了し、稼働中のSpamAssassinは再起動しない。更新済みルールは`spamassassin-rules`ボリュームへ保存される。
+ホストラッパーで候補の検査、適用、ヘルス確認を一括実行する。手動実行と定期更新の構成は[標準ルール更新手順](spamassassin-rule-updates.md)を参照する。
 
 ## 現段階の制約
 
@@ -102,6 +95,5 @@ docker compose -f docker-compose.yml -f config/docker-compose.accounts.yml resta
 - SpamAssassinとの通信に失敗したメールは移動せず、次回以降に再試行する。
 - `spamc`の最大サイズを超えるメールは安全側で処理を保留する。
 - IMAPの接続・操作エラー時にはworkerが待機時間を段階的に増やしながら再試行する。
-- SpamAssassinルールの定期的な自動更新はまだ実装していない。
 - 再試行間隔は`RETRY_INITIAL_SECONDS`から始まり、連続失敗時に`RETRY_MAX_SECONDS`まで段階的に増加する。
 - メール本文をコンテナ内へ永続保存しない。
